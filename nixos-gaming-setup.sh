@@ -1,0 +1,263 @@
+#!/usr/bin/env bash
+# nixos-gaming-setup.sh -- set up the base gaming stack on NixOS.
+#
+# Asks a few questions (GPU, extras), then writes gaming.nix next to your
+# configuration.nix and adds it to its imports: Steam, GE-Proton, GameMode,
+# MangoHud, graphics drivers and the tools you pick. Your desktop or window
+# manager stays exactly as it is (you chose it in the installer).
+# configuration.nix is backed up first. Nothing is installed until the
+# rebuild at the end, which asks before it runs.
+#
+# Run it:
+#   sudo bash nixos-gaming-setup.sh
+#
+# Flake-based configs: gaming.nix is written the same way, but you add it to
+# your flake's modules list yourself (the script tells you how).
+#
+# Made by crosseyedCOBRA (https://github.com/crosseyedCOBRA/nixos-gaming-setup).
+# Read it before you run it -- that goes for any script.
+set -euo pipefail
+
+NIXOS_DIR="${NIXOS_DIR:-/etc/nixos}"
+CONFIG="$NIXOS_DIR/configuration.nix"
+STAMP="$(date +%Y%m%d-%H%M%S)"
+
+bold() { printf '\033[1m%s\033[0m\n' "$*"; }
+info() { printf '  %s\n' "$*"; }
+warn() { printf '\033[33m  ! %s\033[0m\n' "$*"; }
+die()  { printf '\033[31mError: %s\033[0m\n' "$*" >&2; exit 1; }
+
+ask_yn() { # ask_yn "question" default(y/n)
+  local q=$1 def=$2 ans hint
+  [[ $def == y ]] && hint="[Y/n]" || hint="[y/N]"
+  read -r -p "  $q $hint " ans || true
+  ans=${ans:-$def}
+  [[ ${ans,,} == y* ]]
+}
+
+ask_choice() { # ask_choice "question" default option1 option2 ...
+  local q=$1 def=$2; shift 2
+  local i=1 opt ans
+  printf '  %s\n' "$q" >&2
+  for opt in "$@"; do printf '    %d) %s\n' "$i" "$opt" >&2; i=$((i + 1)); done
+  while true; do
+    read -r -p "  Choose 1-$# [$def]: " ans || true
+    ans=${ans:-$def}
+    if [[ $ans =~ ^[0-9]+$ ]] && (( ans >= 1 && ans <= $# )); then echo "$ans"; return; fi
+    printf '  Please type a number from 1 to %d.\n' "$#" >&2
+  done
+}
+
+# --- Checks -----------------------------------------------------------------
+[[ -e /etc/NIXOS || -n ${NIXOS_DIR_TEST:-} ]] || die "this doesn't look like NixOS (/etc/NIXOS is missing)."
+[[ -f $CONFIG ]] || die "$CONFIG not found."
+[[ -w $NIXOS_DIR ]] || die "can't write to $NIXOS_DIR. Run it with sudo."
+FLAKE=no
+[[ -f $NIXOS_DIR/flake.nix ]] && FLAKE=yes
+
+echo
+bold "NixOS gaming setup"
+info "This writes gaming.nix into $NIXOS_DIR. Your desktop or window manager stays as it is."
+info "Your configuration.nix is backed up first."
+echo
+
+# --- GPU --------------------------------------------------------------------
+detected=""
+if command -v lspci >/dev/null 2>&1; then
+  vga=$(lspci 2>/dev/null | grep -Ei 'vga|3d|display' || true)
+  if   grep -qi nvidia <<<"$vga"; then detected=2
+  elif grep -qiE 'amd|ati|radeon' <<<"$vga"; then detected=1
+  elif grep -qi intel <<<"$vga"; then detected=3
+  fi
+  [[ -n $vga ]] && info "Detected graphics: $(head -n1 <<<"$vga" | sed 's/^[^:]*: //')"
+fi
+bold "1. Graphics card"
+gpu=$(ask_choice "Which GPU are you gaming on?" "${detected:-1}" "AMD (Radeon)" "NVIDIA (GeForce)" "Intel (Arc or integrated)")
+nvidia_open=true
+if [[ $gpu == 2 ]]; then
+  if ask_yn "Is it an RTX 20-series (Turing) or newer? (GTX 10-series and older: answer no)" y; then
+    nvidia_open=true
+  else
+    nvidia_open=false
+  fi
+fi
+echo
+
+# --- Extras -----------------------------------------------------------------
+bold "2. Extras"
+heroic=no; lutris=no; protonupqt=no; vesktop=no; obs=no; latestkernel=no
+ask_yn "Heroic Games Launcher (Epic, GOG and Amazon games)?" y && heroic=yes
+ask_yn "Lutris (everything else: other launchers, emulators)?" n && lutris=yes
+ask_yn "ProtonUp-Qt (install other Proton builds by hand)?" y && protonupqt=yes
+ask_yn "Discord (Vesktop, which handles screen sharing on Wayland better)?" n && vesktop=yes
+ask_yn "OBS Studio (recording and streaming)?" n && obs=yes
+if [[ $gpu == 2 ]]; then
+  info "Newest kernel: off for NVIDIA by default (the driver can lag behind brand-new kernels)."
+  ask_yn "Use the newest kernel anyway?" n && latestkernel=yes
+else
+  ask_yn "Use the newest stable kernel (better support for new hardware and ntsync)?" y && latestkernel=yes
+fi
+echo
+
+# --- Write gaming.nix ---------------------------------------------------------
+case $gpu in
+  1) gpu_name="AMD";    drivers='"amdgpu"' ;;
+  2) gpu_name="NVIDIA"; drivers='"nvidia"' ;;
+  3) gpu_name="Intel";  drivers='"modesetting"' ;;
+esac
+
+tools=("mangohud # FPS, temperatures and frame-time overlay")
+[[ $heroic == yes ]]     && tools+=("heroic # Epic, GOG and Amazon games")
+[[ $lutris == yes ]]     && tools+=("lutris # other launchers and emulators")
+[[ $protonupqt == yes ]] && tools+=("protonup-qt # install other Proton builds by hand")
+[[ $vesktop == yes ]]    && tools+=("vesktop # Discord")
+
+{
+cat <<EOF
+# gaming.nix -- written by nixos-gaming-setup.sh on $(date +%Y-%m-%d) for an $gpu_name GPU.
+# Edit it like any other module, then: sudo nixos-rebuild switch
+{ config, pkgs, ... }:
+
+{
+  # Steam and most games are unfree software.
+  nixpkgs.config.allowUnfree = true;
+
+  # --- Graphics -------------------------------------------------------------
+  hardware.graphics = {
+    enable = true;
+    enable32Bit = true; # 32-bit libraries, needed by Steam and many games
+EOF
+if [[ $gpu == 3 ]]; then
+cat <<'EOF'
+    extraPackages = [ pkgs.intel-media-driver ]; # video decoding on newer Intel GPUs
+EOF
+fi
+cat <<EOF
+  };
+  services.xserver.videoDrivers = [ $drivers ];
+EOF
+if [[ $gpu == 2 ]]; then
+cat <<EOF
+  hardware.nvidia = {
+    modesetting.enable = true; # needed for Wayland
+    open = $nvidia_open; # open kernel module: true for RTX 20-series and newer
+    nvidiaSettings = true; # the nvidia-settings app
+    package = config.boot.kernelPackages.nvidiaPackages.stable;
+  };
+EOF
+fi
+cat <<'EOF'
+
+  # --- Steam ----------------------------------------------------------------
+  programs.steam = {
+    enable = true;
+    remotePlay.openFirewall = true; # Steam Remote Play
+    localNetworkGameTransfers.openFirewall = true; # copy games between PCs on your LAN
+    gamescopeSession.enable = true; # a "Steam Big Picture" session at the login screen
+    extraCompatPackages = [ pkgs.proton-ge-bin ]; # GE-Proton, installed and updated by Nix
+    extraPackages = [ pkgs.mangohud ]; # so MangoHud also works inside Steam's runtime
+    protontricks.enable = true; # winetricks for Proton games
+  };
+
+  # --- GameMode -------------------------------------------------------------
+  programs.gamemode.enable = true; # launch option: gamemoderun %command%
+
+  # --- Tools ----------------------------------------------------------------
+  environment.systemPackages = with pkgs; [
+EOF
+for t in "${tools[@]}"; do printf '    %s\n' "$t"; done
+cat <<'EOF'
+  ];
+EOF
+if [[ $obs == yes ]]; then
+cat <<'EOF'
+
+  # --- OBS Studio -------------------------------------------------------------
+  programs.obs-studio = {
+    enable = true;
+    enableVirtualCamera = true; # OBS as a webcam in Discord and browsers
+  };
+EOF
+fi
+cat <<'EOF'
+
+  # --- Fixes worth having ---------------------------------------------------
+  # Memory-map limit, matching SteamOS. Some Unreal Engine 5 games crash under
+  # Proton when it's too low.
+  boot.kernel.sysctl."vm.max_map_count" = 2147483642;
+EOF
+if [[ $latestkernel == yes ]]; then
+cat <<'EOF'
+
+  # Newest stable kernel, plus ntsync, which newer Proton and Wine use for
+  # faster Windows-style synchronization.
+  boot.kernelPackages = pkgs.linuxPackages_latest;
+  boot.kernelModules = [ "ntsync" ];
+EOF
+fi
+echo "}"
+} > "$NIXOS_DIR/gaming.nix.new"
+
+# --- Install the files ----------------------------------------------------------
+for f in gaming.nix; do
+  [[ -f $NIXOS_DIR/$f.new ]] || continue
+  if [[ -f $NIXOS_DIR/$f ]]; then
+    cp "$NIXOS_DIR/$f" "$NIXOS_DIR/$f.bak-$STAMP"
+    info "Backed up your old $f to $f.bak-$STAMP"
+  fi
+  mv "$NIXOS_DIR/$f.new" "$NIXOS_DIR/$f"
+  info "Wrote $NIXOS_DIR/$f"
+done
+
+modules=("./gaming.nix")
+
+# --- Add the imports ----------------------------------------------------------
+if [[ $FLAKE == yes ]]; then
+  echo
+  bold "Your config uses a flake."
+  info "Add this to the modules list in $NIXOS_DIR/flake.nix (or import it from configuration.nix):"
+  for m in "${modules[@]}"; do info "  $m"; done
+  info "Then rebuild with: sudo nixos-rebuild switch --flake $NIXOS_DIR#\$(hostname)"
+  exit 0
+fi
+
+cp "$CONFIG" "$CONFIG.bak-$STAMP"
+info "Backed up configuration.nix to configuration.nix.bak-$STAMP"
+added=0
+for m in "${modules[@]}"; do
+  if grep -q "$m" "$CONFIG"; then
+    info "$m is already imported."
+    continue
+  fi
+  if grep -q './hardware-configuration.nix' "$CONFIG"; then
+    # put it right after hardware-configuration.nix in the imports list
+    sed -i "0,\#./hardware-configuration.nix#s##./hardware-configuration.nix\n      $m#" "$CONFIG"
+    added=1
+  else
+    warn "Couldn't find the imports list. Add $m to imports in configuration.nix yourself."
+  fi
+done
+[[ $added == 1 ]] && info "Added ./gaming.nix to the imports in configuration.nix."
+
+# --- Rebuild -------------------------------------------------------------------
+echo
+bold "3. Rebuild"
+info "Checking that the new configuration builds (nothing changes yet)..."
+if [[ -n ${NIXOS_DIR_TEST:-} ]]; then
+  info "(test mode: skipping nixos-rebuild)"
+  exit 0
+fi
+if ! nixos-rebuild dry-build; then
+  warn "The configuration didn't build. Your old files are backed up with .bak-$STAMP;"
+  warn "fix the error above, or copy the backups back to undo."
+  exit 1
+fi
+if ask_yn "Build it and switch to it now?" y; then
+  nixos-rebuild switch
+  echo
+  bold "Done."
+  info "Open Steam, sign in, and GE-Proton is already in each game's Compatibility list."
+  info "To undo: pick the previous generation in the boot menu, or restore the .bak-$STAMP files and rebuild."
+else
+  info "Not switched. When you're ready: sudo nixos-rebuild switch"
+fi
