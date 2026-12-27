@@ -70,15 +70,19 @@ case $vendors in
   *0x10de*) detected=2; info "Detected an NVIDIA graphics card." ;;
   *0x1002*) detected=1; info "Detected an AMD graphics card." ;;
   *0x8086*) detected=3; info "Detected Intel graphics." ;;
+  # Virtual machines (QEMU/virtio, SPICE, VirtualBox, VMware): the Intel option
+  # uses the generic driver, which is the one that works there.
+  *0x1af4*|*0x1234*|*0x1b36*|*0x80ee*|*0x15ad*)
+    detected=3; info "This looks like a virtual machine. Option 3 uses the generic driver, which works here." ;;
 esac
 bold "1. Graphics card"
 gpu=$(ask_choice "Which GPU are you gaming on?" "${detected:-1}" "AMD (Radeon)" "NVIDIA (GeForce)" "Intel (Arc or integrated)")
-nvidia_open=true
+nvidia_open=true; nvidia_pkg=stable
 if [[ $gpu == 2 ]]; then
-  if ask_yn "Is it an RTX 20-series (Turing) or newer? (GTX 10-series and older: answer no)" y; then
-    nvidia_open=true
-  else
-    nvidia_open=false
+  if ! ask_yn "Is it a GTX 16-series, RTX 20-series or newer? (GTX 900 and 10-series: answer no)" y; then
+    # NVIDIA dropped these cards after the 580 driver.
+    nvidia_open=false; nvidia_pkg=legacy_580
+    info "Using NVIDIA's 580 driver, the last one that supports GTX 900 and 10-series cards."
   fi
 fi
 echo
@@ -140,9 +144,9 @@ if [[ $gpu == 2 ]]; then
 cat <<EOF
   hardware.nvidia = {
     modesetting.enable = true; # needed for Wayland
-    open = $nvidia_open; # open kernel module: true for RTX 20-series and newer
+    open = $nvidia_open; # open kernel module: true for GTX 16-series, RTX 20-series and newer
     nvidiaSettings = true; # the nvidia-settings app
-    package = config.boot.kernelPackages.nvidiaPackages.stable;
+    package = config.boot.kernelPackages.nvidiaPackages.$nvidia_pkg; # GTX 900 and 10-series need legacy_580
   };
 EOF
 fi
@@ -217,6 +221,7 @@ if [[ $FLAKE == yes ]]; then
   bold "Your config uses a flake."
   info "Add this to the modules list in $NIXOS_DIR/flake.nix (or import it from configuration.nix):"
   for m in "${modules[@]}"; do info "  $m"; done
+  info "If that folder is a git repo, run 'git add gaming.nix' first, or Nix won't see the file."
   info "Then rebuild with: sudo nixos-rebuild switch --flake $NIXOS_DIR#\$(hostname)"
   exit 0
 fi
@@ -247,16 +252,25 @@ if [[ -n ${NIXOS_DIR_TEST:-} ]]; then
   info "(test mode: skipping nixos-rebuild)"
   exit 0
 fi
-if ! nixos-rebuild dry-build; then
+log=$(mktemp)
+if ! nixos-rebuild dry-build >"$log" 2>&1; then
+  tail -n 40 "$log"
   warn "The configuration didn't build. Your old files are backed up with .bak-$STAMP;"
   warn "fix the error above, or copy the backups back to undo."
   exit 1
 fi
+info "It builds. What the rebuild will do:"
+grep -E 'will be (built|fetched)' "$log" | sed 's/^/  /' || info "  nothing new to download"
+rm -f "$log"
 if ask_yn "Build it and switch to it now?" y; then
-  nixos-rebuild switch
+  if ! nixos-rebuild switch; then
+    warn "The rebuild reported a problem; read the messages above."
+    warn "If only a service failed to restart, a reboot usually sorts it out."
+    exit 1
+  fi
   echo
-  bold "Done."
-  info "Open Steam, sign in, and GE-Proton is already in each game's Compatibility list."
+  bold "Done. Reboot now, so the new graphics driver and kernel are in use."
+  info "After the reboot, open Steam, sign in, and GE-Proton is already in each game's Compatibility list."
   info "To undo: pick the previous generation in the boot menu, or restore the .bak-$STAMP files and rebuild."
 else
   info "Not switched. When you're ready: sudo nixos-rebuild switch"

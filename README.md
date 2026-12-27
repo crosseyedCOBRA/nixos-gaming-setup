@@ -20,8 +20,9 @@ sudo bash nixos-gaming-setup.sh
 ## What it asks
 
 1. **Your GPU:** AMD, NVIDIA or Intel. It detects yours and suggests it.
-   NVIDIA cards also get asked whether they're RTX 20-series or newer (the
-   open kernel module) or older.
+   NVIDIA cards also get asked whether they're GTX 16-series, RTX 20-series or
+   newer (current driver, open kernel module) or GTX 900 and 10-series (the 580
+   driver, the last one that supports them). Anything older isn't covered.
 2. **Extras:** Heroic (Epic, GOG, Amazon), Lutris, ProtonUp-Qt, Discord
    (Vesktop), OBS Studio, and the newest kernel (off by default on NVIDIA,
    since the driver can lag behind brand-new kernels).
@@ -47,7 +48,8 @@ sudo bash nixos-gaming-setup.sh
 - Runs `nixos-rebuild dry-build` to check it builds, then asks before
   `nixos-rebuild switch`.
 
-Nothing is installed until you say yes to the switch.
+Nothing is installed until you say yes to the switch. Reboot afterwards, so the
+new graphics driver and kernel are in use.
 
 ## Undo
 
@@ -59,7 +61,8 @@ Nothing is installed until you say yes to the switch.
 
 If `/etc/nixos/flake.nix` exists, the script still writes `gaming.nix`, but
 you add it to your flake's modules list (or import it from
-`configuration.nix`) yourself. It tells you what to add. Then:
+`configuration.nix`) yourself. It tells you what to add. If the folder is a git
+repo, `git add gaming.nix` first, or Nix won't see the file. Then:
 
 ```sh
 sudo nixos-rebuild switch --flake /etc/nixos#$(hostname)
@@ -67,10 +70,11 @@ sudo nixos-rebuild switch --flake /etc/nixos#$(hostname)
 
 ## Tested
 
-The generated configuration evaluates as a full NixOS system on
-nixos-unstable and NixOS 26.05, for AMD, NVIDIA (open and older modules) and
-Intel. It's a starting point, not a distro: read `gaming.nix` afterwards and
-make it yours.
+The script was run with the real `nixos-rebuild dry-build` on NixOS 26.11 for
+AMD, NVIDIA (GTX 16 / RTX, and GTX 900 / 10-series) and Intel, and on 26.05 and
+unstable. On a fresh Plasma install of 26.11, every extra turned on adds about
+1.6 GB of downloads. It's a starting point, not a distro: read `gaming.nix`
+afterwards and make it yours.
 
 ---
 
