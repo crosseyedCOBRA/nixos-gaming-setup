@@ -62,15 +62,15 @@ info "Your configuration.nix is backed up first."
 echo
 
 # --- GPU --------------------------------------------------------------------
+# Read the PCI vendor IDs the kernel reports, so this works without lspci.
+# A dedicated NVIDIA or AMD card wins over integrated Intel graphics.
 detected=""
-if command -v lspci >/dev/null 2>&1; then
-  vga=$(lspci 2>/dev/null | grep -Ei 'vga|3d|display' || true)
-  if   grep -qi nvidia <<<"$vga"; then detected=2
-  elif grep -qiE 'amd|ati|radeon' <<<"$vga"; then detected=1
-  elif grep -qi intel <<<"$vga"; then detected=3
-  fi
-  [[ -n $vga ]] && info "Detected graphics: $(head -n1 <<<"$vga" | sed 's/^[^:]*: //')"
-fi
+vendors=$(cat "${DRM_DIR:-/sys/class/drm}"/card*/device/vendor 2>/dev/null || true)
+case $vendors in
+  *0x10de*) detected=2; info "Detected an NVIDIA graphics card." ;;
+  *0x1002*) detected=1; info "Detected an AMD graphics card." ;;
+  *0x8086*) detected=3; info "Detected Intel graphics." ;;
+esac
 bold "1. Graphics card"
 gpu=$(ask_choice "Which GPU are you gaming on?" "${detected:-1}" "AMD (Radeon)" "NVIDIA (GeForce)" "Intel (Arc or integrated)")
 nvidia_open=true
